@@ -146,37 +146,58 @@ def optimise_allocation(trucks: dict, dist: dict, rates: dict, capacity: dict,
     return {k: int(round(v.value())) for k, v in x.items() if v.value() and round(v.value()) > 0}
 
 
-def baseline_allocation(trucks: dict, shares: dict, capacity: dict) -> dict:
-    """'Current method': each destination's trucks are split across carriers in
-    proportion to their historical share (largest-remainder rounding). Trucks a
-    contracted carrier cannot supply (fleet full) overflow to ad-hoc."""
+@dataclass(frozen=True)
+class CurrentPractice:
+    """How FFC dispatches today, estimated from the Jul-Sep 2026 Shipments log
+    (same method as the report's benchmark in analysis.py)."""
+    mix: dict          # destination -> {contracted carrier: share of that destination's contracted trips}
+    overall: dict      # contracted mix over all destinations (fallback)
+    b0: float          # ad-hoc trips per day = b0 + b1 x total trips per day  (OLS)
+    b1: float
+
+    def adhoc_share(self, trucks_today: float) -> float:
+        if trucks_today <= 0:
+            return 0.0
+        return min(1.0, max(0.0, (self.b0 + self.b1 * trucks_today) / trucks_today))
+
+
+def current_practice(shipments: pd.DataFrame, start="2026-07-01", end="2026-09-30") -> CurrentPractice:
+    s = shipments[(shipments["dt"] >= start) & (shipments["dt"] < pd.Timestamp(end) + pd.Timedelta(days=1))]
+    con = s[s["con"] != ADHOC]
+    mix = {d: g["con"].value_counts(normalize=True).to_dict() for d, g in con.groupby("dest")}
+    overall = con["con"].value_counts(normalize=True).to_dict()
+    daily = s.groupby("date").agg(trips=("con", "size"), adhoc=("con", lambda x: (x == ADHOC).sum()))
+    x, y = daily["trips"].astype(float), daily["adhoc"].astype(float)
+    b1 = float(((x - x.mean()) * (y - y.mean())).sum() / ((x - x.mean()) ** 2).sum())
+    b0 = float(y.mean() - b1 * x.mean())
+    return CurrentPractice(mix=mix, overall=overall, b0=b0, b1=b1)
+
+
+def baseline_allocation(trucks: dict, practice: CurrentPractice, capacity: dict) -> dict:
+    """'Current method' as expected (fractional) trucks, like the report's benchmark:
+    1. ad-hoc share of today's trucks from the regression on daily volume;
+    2. the remaining trucks to each destination split by that destination's
+       historical contracted-carrier mix;
+    3. trucks above a contracted carrier's capacity overflow to ad-hoc."""
+    total = sum(n for n in trucks.values() if n > 0)
+    ad = practice.adhoc_share(total)
     alloc: dict = {}
     for d, n in trucks.items():
         if n <= 0:
             continue
-        raw = {c: n * shares.get(c, 0.0) for c in CARRIERS}
-        base = {c: int(math.floor(v)) for c, v in raw.items()}
-        left = n - sum(base.values())
-        for c in sorted(CARRIERS, key=lambda c: (-(raw[c] - base[c]), CARRIERS.index(c)))[:left]:
-            base[c] += 1
-        for c, v in base.items():
-            if v:
-                alloc[c, d] = alloc.get((c, d), 0) + v
-    # capacity overflow -> ADHOC (remove from the destinations where the carrier has most trucks)
+        mix = practice.mix.get(d) or practice.overall
+        for c, sh in mix.items():
+            alloc[c, d] = alloc.get((c, d), 0.0) + n * (1 - ad) * sh
+        alloc[ADHOC, d] = alloc.get((ADHOC, d), 0.0) + n * ad
     for c in CONTRACTED:
-        over = sum(v for (cc, _), v in alloc.items() if cc == c) - capacity[c]
-        while over > 0:
-            d = max((k[1] for k in alloc if k[0] == c and alloc[k] > 0), key=lambda d: alloc[c, d])
-            alloc[c, d] -= 1
-            alloc[ADHOC, d] = alloc.get((ADHOC, d), 0) + 1
-            over -= 1
-    return {k: v for k, v in alloc.items() if v > 0}
-
-
-def historical_shares(shipments: pd.DataFrame, start="2026-07-01", end="2026-09-30") -> dict:
-    s = shipments[(shipments["dt"] >= start) & (shipments["dt"] < pd.Timestamp(end) + pd.Timedelta(days=1))]
-    share = s["con"].value_counts(normalize=True)
-    return {c: float(share.get(c, 0.0)) for c in CARRIERS}
+        used = sum(v for (cc, _), v in alloc.items() if cc == c)
+        if used > capacity[c]:
+            keep = capacity[c] / used
+            for (cc, d) in [k for k in alloc if k[0] == c]:
+                moved = alloc[cc, d] * (1 - keep)
+                alloc[cc, d] -= moved
+                alloc[ADHOC, d] = alloc.get((ADHOC, d), 0.0) + moved
+    return {k: v for k, v in alloc.items() if v > 1e-9}
 
 
 def allocation_cost(alloc: dict, dist: dict, rates: dict, km_per_litre: float, diesel: float) -> dict:
@@ -196,7 +217,7 @@ class Plan:
     trucks: dict                 # destination -> trucks needed
     capacity: dict               # carrier -> max trucks today
     allocation: dict             # (carrier, destination) -> trucks
-    baseline: dict               # (carrier, destination) -> trucks
+    baseline: dict               # (carrier, destination) -> expected trucks (fractional)
     cost: dict
     baseline_cost: dict
     diesel: float
@@ -221,12 +242,13 @@ class Plan:
     def matrix(self, which: str = "allocation") -> pd.DataFrame:
         alloc = getattr(self, which)
         dests = [d for d in self.trucks if self.trucks[d] > 0]
-        m = pd.DataFrame(0, index=CARRIERS, columns=dests, dtype=int)
+        fractional = which == "baseline"
+        m = pd.DataFrame(0, index=CARRIERS, columns=dests, dtype=float if fractional else int)
         for (c, d), n in alloc.items():
             m.loc[c, d] = n
         m["Total"] = m.sum(axis=1)
         m.loc["Total"] = m.sum(axis=0)
-        return m
+        return m.round(2) if fractional else m
 
     def dispatch_sheet(self, names: dict | None = None) -> pd.DataFrame:
         """One row per truck. Full loads first; the last truck to a destination
@@ -258,7 +280,7 @@ class Plan:
 
 
 def plan_day(demand: dict, data: Dataset, closed: set, diesel: float,
-             trips_per_truck: float = 1.0, shares: dict | None = None) -> Plan:
+             trips_per_truck: float = 1.0, practice: CurrentPractice | None = None) -> Plan:
     """Run steps 1-3 for one day's demand {destination: tonnes}."""
     warnings = []
     routes, blocked = choose_routes(data.routes, closed, data.destinations)
@@ -269,8 +291,8 @@ def plan_day(demand: dict, data: Dataset, closed: set, diesel: float,
     dist = {d: float(routes[d]["Distance (km)"]) for d in routes}
     capacity = contractor_capacity(data.fleet, trips_per_truck)
     alloc = optimise_allocation(trucks, dist, data.rates, capacity, data.km_per_litre, diesel)
-    shares = shares or historical_shares(data.shipments)
-    base = baseline_allocation(trucks, shares, capacity)
+    practice = practice or current_practice(data.shipments)
+    base = baseline_allocation(trucks, practice, capacity)
     return Plan(demand={d: float(demand.get(d, 0)) for d in data.destinations},
                 routes=routes, blocked=blocked_with_demand, trucks=trucks, capacity=capacity,
                 allocation=alloc, baseline=base,

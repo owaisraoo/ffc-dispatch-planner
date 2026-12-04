@@ -6,7 +6,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from data import ADHOC, CARRIERS, DemandError, read_demand_file, validate_demand
-from model import closed_routes, historical_shares, load_route_status, plan_day, plan_to_excel
+from model import closed_routes, current_practice, load_route_status, plan_day, plan_to_excel
 from ui import SERIES, chart, get_data, rs, rs_m, setup_page, sidebar_settings
 
 setup_page("Daily Plan", "Enter today's demand → optimised truck, contractor and route allocation", "📋")
@@ -174,33 +174,39 @@ st.divider()
 st.subheader("3 · Comparison with the current method")
 b = plan.baseline_cost
 k = st.columns(4)
-k[0].metric("Current method", rs_m(b["total"]), help=f"{b['trucks']} trucks, {b['adhoc']} ad-hoc")
+k[0].metric("Current method", rs_m(b["total"]),
+            help=f"{b['trucks']:.0f} trucks, of which {b['adhoc']:.1f} ad-hoc (expected)")
 k[1].metric("Optimised plan", rs_m(c["total"]))
 k[2].metric("Saved", rs(plan.saving))
 k[3].metric("Saved (%)", f"{plan.saving_pct * 100:.2f}%")
 
-shares = historical_shares(data.shipments)
+practice = current_practice(data.shipments)
 left, right = st.columns([3, 2], gap="large")
 with left:
     opt_n = [sum(n for (cc, _), n in plan.allocation.items() if cc == x) for x in CARRIERS]
     base_n = [sum(n for (cc, _), n in plan.baseline.items() if cc == x) for x in CARRIERS]
     fig = go.Figure([
         go.Bar(name="Current method", x=CARRIERS, y=base_n, marker_color=SERIES[0],
-               hovertemplate="%{x}<br>Current method: %{y} trucks<extra></extra>"),
+               hovertemplate="%{x}<br>Current method: %{y:.1f} trucks (expected)<extra></extra>"),
         go.Bar(name="Optimised", x=CARRIERS, y=opt_n, marker_color=SERIES[1],
                hovertemplate="%{x}<br>Optimised: %{y} trucks<extra></extra>")])
     fig.update_layout(title="Trucks per carrier", barmode="group", yaxis_title="Trucks")
     chart(fig, 340)
 with right:
+    total_trucks = sum(plan.trucks.values())
     st.markdown("**How the current method is modelled**")
     st.markdown(
-        "Same routes and truck counts as the optimised plan. Each destination's trucks are split "
-        "across carriers in proportion to their share of Jul–Sep 2026 trips in the Shipments sheet, "
-        "ad-hoc included. Trucks a contracted carrier cannot supply (fleet full) go to ad-hoc. "
-        "The saving therefore comes **only from contractor allocation**.")
-    st.dataframe(pd.DataFrame({"Carrier": CARRIERS,
-                               "Jul–Sep share": [f"{shares[x] * 100:.1f}%" for x in CARRIERS],
-                               "Rs/km": [data.rates[x] for x in CARRIERS]}),
-                 hide_index=True, width="stretch")
-with st.expander("Current-method allocation matrix"):
+        f"This is the report's benchmark method, estimated from the Jul–Sep 2026 Shipments log. "
+        f"It uses the same routes and truck counts as the optimised plan, so the saving comes "
+        f"**only from contractor allocation**.\n\n"
+        f"1. **Ad-hoc share**: ad-hoc trips/day = {practice.b0:.2f} + {practice.b1:.3f} × trips/day "
+        f"(OLS). With {total_trucks} trucks today that's "
+        f"**{practice.adhoc_share(total_trucks) * 100:.1f}%**.\n"
+        f"2. **The rest** go to contracted carriers in each destination's own historical mix (table).\n"
+        f"3. Trucks above a carrier's fleet limit go to ad-hoc.\n\n"
+        f"Truck counts are *expected* values, so they can be fractional.")
+mix = pd.DataFrame(practice.mix).T.reindex(index=data.destinations, columns=CARRIERS[:-1]).fillna(0)
+with st.expander("Historical contracted-carrier mix by destination (Jul–Sep 2026)"):
+    st.dataframe((mix * 100).round(1).astype(str) + "%", width="stretch")
+with st.expander("Current-method allocation matrix (expected trucks)"):
     st.dataframe(plan.matrix("baseline"), width="stretch")

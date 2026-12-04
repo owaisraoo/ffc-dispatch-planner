@@ -70,7 +70,7 @@ def test_plan_never_exceeds_fleet(data, tpd):
         used = sum(n for (cc, _), n in plan.allocation.items() if cc == c)
         assert used <= cap[c], f"{c} uses {used} > {cap[c]}"
         used_b = sum(n for (cc, _), n in plan.baseline.items() if cc == c)
-        assert used_b <= cap[c], f"baseline {c} uses {used_b} > {cap[c]}"
+        assert used_b <= cap[c] + 1e-9, f"baseline {c} uses {used_b} > {cap[c]}"   # fractional
 
 
 def test_every_destination_demand_is_covered(data):
@@ -93,6 +93,15 @@ def test_adhoc_only_when_contracted_fleet_full(data):
     if big.cost["adhoc"] > 0:
         for c in CONTRACTED:
             assert sum(n for (cc, _), n in big.allocation.items() if cc == c) == cap[c]
+
+
+def test_baseline_follows_destination_mix_and_covers_demand(data):
+    p = plan_day({"Quetta": 400, "Faisalabad": 400}, data, set(), 400.7)
+    q = {c: n for (c, d), n in p.baseline.items() if d == "Quetta"}
+    assert sum(q.values()) == pytest.approx(10)
+    assert max(q, key=q.get) == "C04"           # C04 runs most Quetta trips in the log
+    f = {c: n for (c, d), n in p.baseline.items() if d == "Faisalabad"}
+    assert max(f, key=f.get) == "C03"
 
 
 def test_optimised_never_costs_more_than_baseline(data):

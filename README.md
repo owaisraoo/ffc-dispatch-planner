@@ -35,9 +35,16 @@ Cost of one truck trip = freight  (contractor rate Rs/km × one-way km)
    contracted carrier. ADHOC is unlimited and priced at its own (highest) rate, so it is only used when
    the contracted fleet is full.
 
-**Current-method baseline (Daily Plan comparison):** the same routes and truck counts, with each
-destination's trucks split across C01–C05 and ADHOC in proportion to their Jul–Sep 2026 share of trips in
-the Shipments sheet (largest-remainder rounding). Trucks beyond a carrier's capacity go to ad-hoc.
+**Current-method baseline (Daily Plan comparison):** the report's benchmark method (as in `analysis.py`),
+estimated from the Jul–Sep 2026 Shipments log. It uses the same routes and truck counts as the plan.
+1. The ad-hoc share of the day's trucks comes from the OLS regression *ad-hoc trips/day = −3.24 + 0.203 ×
+   trips/day*, clipped to 0–100%.
+2. The remaining trucks for each destination are split by **that destination's own** historical
+   contracted-carrier mix (e.g. C04 runs 66% of contracted Quetta trips; C03 runs about half of Faisalabad).
+3. Trucks above a carrier's capacity go to ad-hoc.
+
+Trucks are *expected* (fractional) values with no rounding, so small destinations don't bias the mix.
+Over the quarter this reproduces the actual carriers' cost on main routes to within 0.02%.
 
 Data sources:
 
@@ -131,7 +138,7 @@ Output of `python sanity_check.py` at the report's diesel price (Jul–Sep 2026 
 |---|---|---|
 | **A** Actual dispatches as logged (2,629 trips, 235 ad-hoc, 324 non-main-route trips) | **Rs 583.21M** | Rs 583.2M ✅ |
 | A′ Same carriers, every trip on the main route (routing only) | Rs 565.75M (−17.5M) | |
-| **B** Current-method baseline (proportional split on shortest routes) | Rs 558.47M | |
+| **B** Current-method baseline (destination mix + ad-hoc regression, main routes) | Rs 565.85M (≈ A′, +0.02%) | |
 | **C** Optimised daily plan, 1 trip/truck/day (app default) | **Rs 538.15M** (0 ad-hoc, −7.7% vs A) | Rs 541.1M (−7.2%) |
 | C Optimised daily plan, 0.5 trips/truck/day | Rs 541.13M (10 ad-hoc, −7.2% vs A) | Rs 541.1M ✅ |
 
@@ -156,5 +163,5 @@ specified. The report used the Jul–Sep average (Rs 374.53/L). At Rs 400.7 ever
 (A = Rs 598.1M, C = Rs 552.6M). Set the sidebar to 374.53 to reproduce the report.
 
 **Daily Plan "% saved" vs the report's 7.2%.** The in-app comparison holds routes fixed and compares
-contractor allocation only (B → C, about 3–4%). The report's 7.2% also includes removing the
-293 undisrupted detour trips and the ad-hoc overuse in the logged data (A → B).
+contractor allocation only (B → C, about 4.9% over the quarter). The report's 7.2% also includes
+removing the 293 undisrupted detour trips (A → A′, Rs 17.5M).

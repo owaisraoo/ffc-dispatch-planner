@@ -7,7 +7,7 @@ import pandas as pd
 
 from data import ADHOC, load_data
 from model import (allocation_cost, baseline_allocation, choose_routes, contractor_capacity,
-                   historical_shares, optimise_allocation, trucks_needed)
+                   current_practice, optimise_allocation, trucks_needed)
 
 REPORT_BENCHMARK = 583.2e6
 REPORT_OPTIMISED = 541.1e6
@@ -23,7 +23,7 @@ def run_quarter(data, days, diesel, tpd, trucks_from="tonnes"):
     routes, _ = choose_routes(data.routes, set(), data.destinations)
     dist = {d: float(routes[d]["Distance (km)"]) for d in routes}
     cap = contractor_capacity(data.fleet, tpd)
-    shares = historical_shares(data.shipments)
+    practice = current_practice(data.shipments)
     opt = {"total": 0, "freight": 0, "fuel": 0, "trucks": 0, "adhoc": 0}
     base = dict(opt)
     for _, g in days:
@@ -35,7 +35,7 @@ def run_quarter(data, days, diesel, tpd, trucks_from="tonnes"):
             trucks = {d: int(n.get(d, 0)) for d in routes}
         a = allocation_cost(optimise_allocation(trucks, dist, data.rates, cap, data.km_per_litre, diesel),
                             dist, data.rates, data.km_per_litre, diesel)
-        b = allocation_cost(baseline_allocation(trucks, shares, cap), dist, data.rates,
+        b = allocation_cost(baseline_allocation(trucks, practice, cap), dist, data.rates,
                             data.km_per_litre, diesel)
         for k in opt:
             opt[k] += a[k]
