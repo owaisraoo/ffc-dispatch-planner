@@ -1,0 +1,9 @@
+streamlit>=1.50
+pandas>=2.1
+openpyxl>=3.1
+plotly>=5.20
+# PuLP 3.x: classic API + bundled CBC. (PuLP 4 is a rewrite with a different API.)
+pulp>=2.8,<4
+# Native CBC for Apple Silicon Macs (PuLP's bundled macOS CBC is x86-only)
+cbcbox; sys_platform == "darwin" and platform_machine == "arm64"
+pytest>=8

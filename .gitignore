@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.DS_Store
+# report material - not needed by the app
+FFC_Group7_*.pdf
+FFC_Group7_*.docx
+FFC_Group7_Charts.zip
+FFC_Group7_Models.xlsx
